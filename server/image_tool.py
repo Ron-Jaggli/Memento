@@ -16,7 +16,7 @@ import openai
 import requests
 from PIL import Image
 from urllib.parse import urlparse
-from openai import AsyncOpenAI              # ← new
+from _llm import llm_client, vision_model
 
 from mcp.server.fastmcp import FastMCP
 from loguru import logger
@@ -95,15 +95,12 @@ class ImageAnalysisToolkit:
                 ],
             },
         ]
-        openai_client = AsyncOpenAI(
-            api_key=os.getenv("OPENAI_API_KEY"),
-            base_url=os.getenv("OPENAI_BASE_URL"),  # works with Azure etc.
-        )
+        openai_client = llm_client()
 
         try:
             logger.info("Sending image to OpenAI ChatCompletion (vision)…")
             response = await openai_client.chat.completions.create(
-                model="gemini-2.5-pro-preview-05-06",
+                model=vision_model(),
                 messages=messages,
             )
             return response.choices[0].message.content.strip()

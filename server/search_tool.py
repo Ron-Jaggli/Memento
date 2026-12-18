@@ -1,120 +1,104 @@
 """
-search_server.py – FastMCP server exposing a SearxNG search tool
-----------------------------------------------------------------
-* search(query, num_results?, category?, language?, time_range?,
-          safe_search?, host?)
-      – Privacy‑respecting web search powered by any SearxNG instance.
+search_tool.py – FastMCP server exposing a web search tool
+-----------------------------------------------------------
+* search(query, num_results?, time_range?, region?)
 
-Dependencies
-    pip install httpx mcp fastmcp
+Backends, in order:
+  1. SearxNG, when SEARXNG_URL is set (see searxng-docker/)
+  2. SerpAPI (Google), when SERPAPI_API_KEY is set
+  3. DuckDuckGo via the `ddgs` package (no key, no Docker)
 """
 
-# --------------------------------------------------------------------------- #
-#  Imports
-# --------------------------------------------------------------------------- #
-
+import asyncio
+import os
 from typing import Any, Dict, List, Optional
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-# --------------------------------------------------------------------------- #
-#  FastMCP server instance
-# --------------------------------------------------------------------------- #
-
 mcp = FastMCP("search")
 
-# --------------------------------------------------------------------------- #
-#  Constants & simple validators
-# --------------------------------------------------------------------------- #
-
-DEFAULT_HOST = "http://127.0.0.1:8080"  # pick any public instance you like
-DEFAULT_CATEGORY = "general"
-SAFE_SEARCH_LEVELS = {0, 1, 2}
 VALID_TIME_RANGES = {"day", "week", "month", "year"}
+_DDG_TIMELIMIT = {"day": "d", "week": "w", "month": "m", "year": "y"}
 
 
-def _check_safe(level: int) -> None:
-    if level not in SAFE_SEARCH_LEVELS:
-        raise ValueError(f"safe_search must be 0, 1 or 2 (got {level}).")
+async def _searxng(host: str, query: str, n: int, time_range: Optional[str], language: str) -> List[Dict[str, str]]:
+    params: Dict[str, Any] = {"q": query, "format": "json", "language": language, "pageno": 1, "safe": 1}
+    if time_range:
+        params["time_range"] = time_range
+    async with httpx.AsyncClient(timeout=20.0, headers={"User-Agent": "memento-search"}) as client:
+        r = await client.get(f"{host.rstrip('/')}/search", params=params)
+        r.raise_for_status()
+        results = r.json().get("results", [])[:n]
+    return [{"title": it.get("title", ""), "link": it.get("url", ""), "snippet": it.get("content", "")}
+            for it in results]
 
 
-def _check_time_range(rng: Optional[str]) -> None:
-    if rng is not None and rng not in VALID_TIME_RANGES:
-        raise ValueError(
-            f"time_range must be one of {sorted(VALID_TIME_RANGES)} (got {rng})."
-        )
+async def _serpapi(key: str, query: str, n: int) -> List[Dict[str, str]]:
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        r = await client.get("https://serpapi.com/search.json",
+                             params={"q": query, "api_key": key, "engine": "google", "num": n})
+        r.raise_for_status()
+        results = r.json().get("organic_results", [])[:n]
+    return [{"title": it.get("title", ""), "link": it.get("link", ""), "snippet": it.get("snippet", "")}
+            for it in results]
 
 
-# --------------------------------------------------------------------------- #
-#  Tool
-# --------------------------------------------------------------------------- #
+def _ddg(query: str, n: int, time_range: Optional[str], region: str) -> List[Dict[str, str]]:
+    from ddgs import DDGS
+
+    results = DDGS().text(query, max_results=n, region=region, safesearch="moderate",
+                          timelimit=_DDG_TIMELIMIT.get(time_range or ""))
+    return [{"title": it.get("title", ""), "link": it.get("href", ""), "snippet": it.get("body", "")}
+            for it in results]
 
 
 @mcp.tool()
 async def search(
     query: str,
-    num_results: int = 10,
-    category: str | None = None,
-    language: str = "en",
+    num_results: int = 8,
     time_range: str | None = None,
-    safe_search: int = 1,
-    host: str = DEFAULT_HOST,
+    region: str = "wt-wt",
 ) -> List[Dict[str, str]]:
-    """Run a web search via any SearxNG instance (defaults to *nicfab.eu*).
+    """Search the web. Returns a list of {title, link, snippet}.
+
+    Use short keyword queries. Follow up with the `fetch` tool to read a result page.
 
     Args:
         query: The search string.
-        num_results: Max results to return (default 10 — max 20 is polite).
-        category: SearxNG category: *general*, *images*, *videos*, *news*,
-            *map*, *music*, *it*, *science*, *files*, *social media*. 
-            Categories not listed here can still be searched with the Search syntax.
-            Defaults to *general*.
-        language: Two‑letter language code (default "en").
+        num_results: Max results (default 8, max 20).
         time_range: Optional freshness filter: "day" | "week" | "month" | "year".
-        safe_search: 0 = off • 1 = moderate • 2 = strict (default 1).
-        host: Full base‑URL of the SearxNG instance to query.
-
-    Returns:
-        A list of dicts with **title**, **link**, **snippet** keys.
+        region: DuckDuckGo region code, e.g. "us-en", "uk-en" (default worldwide).
     """
-    _check_safe(safe_search)
-    _check_time_range(time_range)
+    if time_range is not None and time_range not in VALID_TIME_RANGES:
+        time_range = None
+    n = max(1, min(int(num_results), 20))
+    errors = []
 
-    params: Dict[str, Any] = {
-        "q": query,
-        "format": "json",
-        "language": language,
-        "categories": category or DEFAULT_CATEGORY,
-        "pageno": 1,
-        "safe": safe_search,
-    }
-    if time_range:
-        params["time_range"] = time_range
-
-    url = f"{host.rstrip('/')}/search"
-
-    async with httpx.AsyncClient(timeout=20.0, headers={"User-Agent": "fastmcp-search"}) as client:
+    host = os.getenv("SEARXNG_URL")
+    if host:
         try:
-            r = await client.get(url, params=params)
-            r.raise_for_status()
-            results = r.json().get("results", [])[: num_results]
-        except Exception as exc:  # network / JSON / key errors
-            return [{"title": "Search error", "link": "", "snippet": str(exc)}]
+            return await _searxng(host, query, n, time_range, "en")
+        except Exception as e:  # fall through to the next backend
+            errors.append(f"searxng: {e}")
 
-    return [
-        {
-            "title": it.get("title", ""),
-            "link": it.get("url", ""),
-            "snippet": it.get("content", ""),
-        }
-        for it in results
-    ]
+    key = os.getenv("SERPAPI_API_KEY")
+    if key:
+        try:
+            return await _serpapi(key, query, n)
+        except Exception as e:
+            errors.append(f"serpapi: {e}")
 
+    try:
+        results = await asyncio.to_thread(_ddg, query, n, time_range, region)
+        if results:
+            return results
+        errors.append("duckduckgo: no results")
+    except Exception as e:
+        errors.append(f"duckduckgo: {e}")
 
-# --------------------------------------------------------------------------- #
-#  Entrypoint
-# --------------------------------------------------------------------------- #
+    return [{"title": "Search error", "link": "", "snippet": "; ".join(errors)}]
+
 
 if __name__ == "__main__":
-    mcp.run(transport="stdio")  # or: mcp.run(host="0.0.0.0", port=5002)
+    mcp.run(transport="stdio")

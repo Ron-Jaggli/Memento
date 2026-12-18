@@ -93,7 +93,7 @@ class DocumentProcessingToolkit:
     # --------------------------------------------------------------------- #
     #  Public façade
     # --------------------------------------------------------------------- #
-    @retry(Exception,tries=5, delay=2, backoff=2)
+    @retry(Exception, tries=2, delay=1)
     def extract_document_content(self, document_path: str) -> Tuple[bool, str]:
         logger.debug(f"[extract_document_content] {document_path=}")
 
@@ -130,22 +130,19 @@ class DocumentProcessingToolkit:
             return True, f"The extracted files are: {self._unzip_file(document_path)}"
 
         # 6. Simple text‑like formats ----------------------------------------------
-        simple_readers = {
-            ".py":  lambda p: open(p, encoding="utf‑8").read(),
-            ".txt": lambda p: open(p, encoding="utf‑8").read(),
-        }
-        if any(document_path.lower().endswith(ext) for ext in simple_readers):
-            reader = simple_readers[os.path.splitext(document_path)[1]]
-            return True, reader(document_path)
+        text_exts = (".py", ".txt", ".md", ".rst", ".log", ".html", ".htm", ".yaml", ".yml", ".toml",
+                     ".ini", ".cfg", ".tsv", ".js", ".ts", ".sh", ".c", ".cpp", ".h", ".rs", ".go", ".java", ".tex")
+        if document_path.lower().endswith(text_exts):
+            return True, open(document_path, encoding="utf-8", errors="replace").read()
 
         # 7. JSON                                                                   #
         if document_path.lower().endswith((".json", ".jsonl", ".jsonld")):
-            return True, self._extract_json(document_path, encoding="utf‑8")
+            return True, self._extract_json(document_path, encoding="utf-8")
         
 
         # 8. XML                                                                    #
         if document_path.lower().endswith(".xml"):
-            data = open(document_path, encoding="utf‑8").read()
+            data = open(document_path, encoding="utf-8").read()
             try:
                 return True, xmltodict.parse(data)
             except Exception:
@@ -155,7 +152,7 @@ class DocumentProcessingToolkit:
         if document_path.lower().endswith(".docx"):
             md_path = f"{os.path.basename(document_path)}.md"
             docx_to_markdown(document_path, md_path)
-            return True, open(md_path, encoding="utf‑8").read()
+            return True, open(md_path, encoding="utf-8").read()
 
         # 10. MOV video ------------------------------------------------------------
         if document_path.lower().endswith(".mov"):
@@ -170,7 +167,7 @@ class DocumentProcessingToolkit:
     # ------------------------------------------------------------------------- #
     #  helpers
     # ------------------------------------------------------------------------- #
-    def _extract_json(self, json_path: str, encoding: str = "utf‑8") -> str:
+    def _extract_json(self, json_path: str, encoding: str = "utf-8") -> str:
         with open(json_path, 'r', encoding=encoding) as f:
             if json_path.lower().endswith((".json",".jsonld")):
                 return json.load(f)  
@@ -209,6 +206,8 @@ class DocumentProcessingToolkit:
 
     def _try_chunkr_then_fallback(self, path: str) -> Tuple[bool, str]:
         try:
+            if not os.getenv("CHUNKR_API_KEY"):
+                raise RuntimeError("CHUNKR_API_KEY not set")
             text = asyncio.run(
                 self._extract_with_chunkr(path, output_format="markdown")
             )
@@ -217,7 +216,7 @@ class DocumentProcessingToolkit:
             logger.warning(f"Chunkr failed: {e}")
             if path.lower().endswith(".pdf"):
                 try:
-                    from PyPDF2 import PdfReader
+                    from pypdf import PdfReader
                     text = "".join(
                         p.extract_text() for p in PdfReader(open(path, "rb")).pages
                     )
@@ -237,7 +236,7 @@ class DocumentProcessingToolkit:
 
         out_path = f"{os.path.basename(path)}.{ 'json' if output_format=='json' else 'md' }"
         (result.json if output_format == "json" else result.markdown)(out_path)
-        return open(out_path, encoding="utf‑8").read()
+        return open(out_path, encoding="utf-8").read()
 
     def _unzip_file(self, zip_path: str) -> List[str]:
         dest = os.path.join(self.cache_dir, os.path.splitext(os.path.basename(zip_path))[0])

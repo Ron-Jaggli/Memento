@@ -81,217 +81,100 @@
 
 ## 🚀 Quick Start
 
-### Prerequisites
-
-- Python 3.11+
-- OpenAI API key (or compatible API endpoint)
-- SearxNG instance for web search
-- FFmpeg (system-level binary required for video processing)
-- PyTorch 2.0+ with CUDA support (for Parametric Memory)
-
-📖 **For detailed installation instructions, see [INSTALL.md](INSTALL.md)**
-
-### Installation
-
-#### Method 1: Using uv (Recommended - Fast & Modern)
+### Install (Arch Linux)
 
 ```bash
-# Clone repository
-git clone https://github.com/Agent-on-the-Fly/Memento
-cd Memento
-
-# Install uv if not already installed
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-# Sync dependencies and create virtual environment automatically
-uv sync
-
-# Activate the virtual environment
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+git clone https://github.com/Agent-on-the-Fly/Memento && cd Memento
+./install.sh            # uv, ffmpeg, Ollama (CUDA/ROCm auto-detected), venv, `memento` on your PATH
 ```
 
-#### Method 2: Using pip with requirements.txt
+`install.sh` uses `uv`, which downloads its own Python 3.12. Arch's system Python (3.14) is too new for some of the wheels. Options: `--no-ollama`, `--crawl` (headless-browser crawler), `--memory` (torch, for the parametric-memory research scripts).
+
+On other distros: install `uv` and `ffmpeg`, then run `uv sync && ln -s "$PWD/.venv/bin/memento" ~/.local/bin/`.
+
+### Usage
+
+The first flag picks the **provider**. Its argument is the **model**:
 
 ```bash
-# Clone repository
-git clone https://github.com/Agent-on-the-Fly/Memento
-cd Memento
-
-# Create and activate virtual environment
-python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
+memento --ollama qwen3:8b "what is the population of the capital of Peru?"
+memento --ollama                         # interactive chat with the default model (qwen3:8b)
+memento --groq llama-3.3-70b-versatile "..."
+memento --openrouter deepseek/deepseek-chat-v3.1 "..."
+memento --openai gpt-4.1 -f report.pdf "summarise the key findings"
+memento --vllm                           # uses whatever model the vLLM server is serving
+memento --custom my-model --base-url http://gpu-box:9000/v1
 ```
 
-#### PyTorch Installation
+| Flag | What it is |
+|---|---|
+| `--ollama` `--vllm` `--llamacpp` `--lmstudio` | Local open-source models (no API key) |
+| `--openrouter` `--groq` `--together` `--deepseek` `--mistral` | Hosted open-weight models |
+| `--openai` `--anthropic` `--gemini` `--azure` | Proprietary APIs |
+| `--custom MODEL --base-url URL` | Any other OpenAI-compatible endpoint |
 
-**For GPU support (Recommended for Parametric Memory):**
+Run `memento --providers` to see default models and which API keys are set. Run `memento --ollama --models` to list installed models. If you run `memento` with no provider flag, it uses `MEMENTO_PROVIDER` / `MEMENTO_MODEL` from `~/.config/memento/.env`, or Ollama if those aren't set.
 
-```bash
-# CUDA 11.8
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+Other options:
 
-# CUDA 12.1
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+| Option | |
+|---|---|
+| `-f FILE` | attach a file (PDF, DOCX, XLSX, PPTX, image, audio, video…) |
+| `-t search,fetch,code` | choose tools (`all`, `none`; default `search,fetch,code,math,documents`) |
+| `--planner openai:gpt-4.1` | strong cloud planner + cheap/local executor |
+| `--ctx 32768` | context budget (sets Ollama `num_ctx`) |
+| `--short` | GAIA-style minimal answers |
+| `--think` | allow Ollama reasoning models to think |
+| `-v` | show tool outputs and task results |
+| `--good` / `--bad` | rate the last answer (feeds the case memory) |
 
-# CPU only
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
-```
+In interactive mode, type `/good` or `/bad` to rate an answer, `/file PATH` to attach a file, and `/exit` to quit.
 
-For more PyTorch installation options, visit: https://pytorch.org/get-started/locally/
+### Picking a local model
 
+Executor tasks need a model with good **tool calling**. With 8 GB of VRAM, `qwen3:8b` is a solid default. Other options: `qwen3:4b` (faster), `llama3.1:8b`, `mistral-nemo`. With 16 GB or more: `qwen3:14b`, `gpt-oss:20b`, `mistral-small3.2`. For the image and video tools, set `MEMENTO_VISION_MODEL=qwen2.5vl:7b`.
 
-### System Dependencies Installation
+For llama.cpp, start `llama-server` with `--jinja` so tool calls work. For vLLM, add `--enable-auto-tool-choice --tool-call-parser hermes` (or the parser for your model).
 
-#### FFmpeg Installation (Required)
+### How it works
 
-**FFmpeg is required for video processing functionality.** The `ffmpeg-python` package in our dependencies requires a system-level FFmpeg binary.
+1. **Memory → Planner.** Memento retrieves similar past cases with BM25. Sources are your own rated runs in `~/.local/share/memento/cases.jsonl` plus the seed bank in `memory/memory.jsonl`. The planner sees successful plans to imitate and failed ones to avoid, then emits a JSON plan.
+2. **Executor.** Each task runs with MCP tools: web search (DuckDuckGo out of the box; SearxNG/SerpAPI if configured), page/PDF fetch, a sandboxed code workspace, math, and document extraction.
+3. **Loop.** The planner reads the results. It either answers or re-plans, for up to 3 cycles.
+4. **Learn.** Each multi-step run is stored as a case. Rating it with `--good` or `--bad` turns it into a positive or negative example for future planning. No weights are updated.
 
-**Windows:**
-```bash
-# Option 1: Using Conda (Recommended for isolated environment)
-conda install -c conda-forge ffmpeg
+Tool server logs go to `~/.cache/memento/logs/tools.log`. Per-session code workspaces live in `~/.cache/memento/sessions/`.
 
-# Option 2: Download from official website
-# Visit https://ffmpeg.org/download.html and add to PATH
-```
+### Optional: SearxNG
 
-**macOS:**
-```bash
-# Using Homebrew
-brew install ffmpeg
-```
+DuckDuckGo works without setup. For heavier use, run SearxNG (`searxng-docker/`, needs `sudo pacman -S docker docker-compose`) and set `SEARXNG_URL` in `~/.config/memento/.env`.
 
-**Linux:**
-```bash
-# Debian/Ubuntu
-sudo apt-get update && sudo apt-get install ffmpeg
+### Research scripts (benchmarks / parametric memory)
 
-```
+The original paper scripts are still in `client/` (`no_parametric_cbr.py`, `parametric_memory_cbr.py`, `agent_local_server.py`). They need `./install.sh --memory` and talk to `OPENAI_API_KEY` / `OPENAI_BASE_URL` directly. To run them on a local model, set `OPENAI_BASE_URL=http://localhost:11434/v1`.
 
-#### Web Scraping & Search Setup
-
-```bash
-# Install and setup crawl4ai
-crawl4ai-setup
-crawl4ai-doctor
-
-# Install playwright browsers
-playwright install
-```
-
-### Environment Variables Configuration
-
-After creating the `.env` file, you need to configure the following API keys and service endpoints:
-
-```bash
-#===========================================
-# OpenAI API Configuration
-#===========================================
-USE_AZURE_OPENAI=False
-
-OPENAI_API_KEY=your_openai_api_key_here
-OPENAI_BASE_URL=https://api.openai.com/v1  # or your custom endpoint
-
-AZURE_OPENAI_API_KEY=your_azure_openai_api_key_here
-AZURE_OPENAI_API_VERSION=your_azure_openai_api_version_here
-AZURE_OPENAI_ENDPOINT=your_azure_openai_endpoint_here
-
-#===========================================
-# Tools & Services API
-#===========================================
-# Chunkr API (https://chunkr.ai/)
-CHUNKR_API_KEY=your_chunkr_api_key_here
-
-# Jina API
-JINA_API_KEY=your_jina_api_key_here
-
-# ASSEMBLYAI API
-ASSEMBLYAI_API_KEY=your_assemblyai_api_key_here
-```
-
-**Note**: Replace `your_*_api_key_here` with your actual API keys. Some services are optional depending on which tools you plan to use.
-
-
-### SearxNG Setup
-
-For web search capabilities, set up SearxNG:
-You can follow https://github.com/searxng/searxng-docker/ to set the docker and use our setting.
-
-```bash
-# In a new terminal
-cd ./Memento/searxng-docker
-docker compose up -d
-```
-
-
-### Basic Usage
-
-#### Interactive Mode
-
-```bash
-python client/agent.py
-```
-
-#### Parametric Memory Mode (Advanced - With Memory Retriever)
-
-**Parametric Memory** enables the agent to learn from past experiences using a trained neural retriever model.
-
-**Step 1: Train the Memory Retriever**
-
-First, you need to train the retriever model with initial training data:
+**Train the parametric memory retriever:**
 
 ```bash
 cd memory
-
-# Train the retriever model
-python train_memory_retriever.py \
-  --train training_data.jsonl \
-  --output_dir ./ckpts/retriever \
-  --use_plan \
-  --val_ratio 0.1 \
-  --batch_size 32 \
-  --lr 2e-5 \
-  --epochs 10 \
-  --save_best
+uv run python train_memory_retriever.py --train training_data.jsonl --output_dir ./ckpts/retriever \
+  --use_plan --val_ratio 0.1 --batch_size 32 --lr 2e-5 --epochs 10 --save_best
 ```
 
-**Step 2: Configure Environment Variables**
+Then set `MEMORY_JSONL_PATH`, `RETRIEVER_MODEL_PATH=../memory/ckpts/retriever/best.pt` etc. in `.env` and run `cd client && uv run python parametric_memory_cbr.py`.
 
-Add the following to your `.env` file:
-
-```bash
-# Memory Configuration
-MEMORY_JSONL_PATH=../memory/memory.jsonl
-TRAINING_DATA_PATH=../memory/training_data.jsonl
-RETRIEVER_MODEL_PATH=../memory/ckpts/retriever/best.pt
-MEMORY_TOP_K=8
-MEMORY_MAX_POS_EXAMPLES=8
-MEMORY_MAX_NEG_EXAMPLES=8
-```
-
-**Step 3: Run Parametric Memory Agent**
-
-```bash
-cd client
-
-python parametric_memory.py
-```
 ---
 
 ## 🔧 Configuration
 
 ### Model Selection
 
-- **Planner Model**: Defaults to `gpt-4.1` for task decomposition
-- **Executor Model**: Defaults to `o3` for task execution
-- **Custom Models**: Support for any OpenAI-compatible API
+- One model plays both roles by default. Use `--planner PROVIDER:MODEL` to split them, as in the paper (GPT-4.1 planner, o3 executor).
+- Any OpenAI-compatible API or local server works. See `memento --providers`.
 
 ### Tool Configuration
 
-- **Search**: Configure SearxNG instance URL
+- **Search**: DuckDuckGo by default; set `SEARXNG_URL` or `SERPAPI_API_KEY` to use those instead
 - **Code Execution**: Customize import whitelist and security settings
 - **Document Processing**: Set cache directories and processing limits
 
@@ -320,7 +203,9 @@ python parametric_memory.py
 
 ```
 Memento/
-├── client/                      # Main agent implementation
+├── memento/                     # `memento` CLI: providers, planner/executor loop, case memory
+├── install.sh                   # Arch Linux installer
+├── client/                      # Original research scripts
 │   ├── agent.py                # Hierarchical client with planner–executor
 │   ├── no_parametric_cbr.py    # Non-parametric case-based reasoning
 │   ├── parametric_memory.py    # Parametric memory with neural retriever

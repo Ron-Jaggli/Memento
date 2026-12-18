@@ -273,6 +273,7 @@ def _get_workspace_dir(task_cache_dir: Optional[str] = None) -> str:
     Raises:
         ValueError: If task_cache_dir is not provided.
     """
+    task_cache_dir = task_cache_dir or os.getenv("MEMENTO_TASK_DIR")
     if not task_cache_dir:
         raise ValueError("task_cache_dir must be provided to locate the workspace.")
     

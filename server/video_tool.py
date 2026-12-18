@@ -27,7 +27,7 @@ import cv2
 import numpy as np
 from scenedetect import open_video, SceneManager
 from scenedetect.detectors import ContentDetector
-from openai import AsyncOpenAI              # ← new
+from _llm import llm_client, vision_model
 from dotenv import load_dotenv
 
 
@@ -37,10 +37,7 @@ load_dotenv()  # picks up OPENAI_* variables from .env if present
 #  OpenAI client (async)                                                      #
 # --------------------------------------------------------------------------- #
 
-openai_client = AsyncOpenAI(
-    api_key=os.getenv("OPENAI_API_KEY"),
-    base_url=os.getenv("OPENAI_BASE_URL"),  # works with Azure etc.
-)
+openai_client = llm_client()
 
 # --------------------------------------------------------------------------- #
 #  FastMCP instance                                                            #
@@ -75,10 +72,11 @@ def _extract_audio(video_file: str, output_format: str = "mp3") -> str:
 
 
 async def _transcribe_audio_async(audio_path: str) -> str:
-    """Whisper transcription via AsyncOpenAI; returns '' if disabled."""
-    if not openai_client.api_key:
+    """Whisper transcription via OpenAI; returns '' when OPENAI_API_KEY is not set."""
+    if not os.getenv("OPENAI_API_KEY"):
         return ""
-    rsp = await openai_client.audio.transcriptions.create(
+    from openai import AsyncOpenAI
+    rsp = await AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY")).audio.transcriptions.create(
         model="whisper-1",
         file=open(audio_path, "rb"),
     )
@@ -158,7 +156,6 @@ async def download_video(url: str, download_directory: str | None = None) -> str
         return ydl.prepare_filename(info)
 
 
-@mcp.tool()
 async def get_video_bytes(video_path: str) -> bytes:
     """
     Reads and returns the raw bytes of the video file located at *video_path*.
@@ -173,7 +170,6 @@ async def get_video_bytes(video_path: str) -> bytes:
         return fh.read()
 
 
-@mcp.tool()
 async def get_video_screenshots(video_path: str, amount: int = 3) -> List[str]:
     """
     Captures uniformly distributed screenshots from the video file and returns them as base64-encoded JPEG strings.
@@ -221,10 +217,7 @@ async def ask_question_about_video(
     Returns:
     - str: The AI-generated answer to the question based on visual and (optional) audio analysis of the video.
     """
-    if not openai_client.api_key:
-        return "OPENAI_API_KEY not set."
-
-    frames = _extract_keyframes(video_path)
+    frames = _extract_keyframes(video_path, max_frames=int(os.getenv("MEMENTO_VIDEO_FRAMES", "8")))
     images_b64 = _images_to_base64(frames)
     transcription = ""
     if use_audio_transcription:
@@ -242,7 +235,7 @@ async def ask_question_about_video(
     ]
 
     chat = await openai_client.chat.completions.create(
-        model="gemini-2.5-pro-preview-05-06",
+        model=vision_model(),
         messages=[{"role": "user", "content": user_message}],
         max_tokens=512,
     )

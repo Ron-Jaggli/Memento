@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 
 import colorlog
 from tenacity import retry, stop_after_attempt, wait_exponential, before_sleep_log
-from openai import AsyncOpenAI
+from _llm import llm_client, llm_model
 from crawl4ai import AsyncWebCrawler
 from mcp.server.fastmcp import FastMCP
 
@@ -19,7 +19,7 @@ logger = logging.getLogger("mcp.crawl_extract")
 # --------------------------------------------------------------------------- #
 #  Fixed model
 # --------------------------------------------------------------------------- #
-DEFAULT_MODEL = "gpt-4.1"
+DEFAULT_MODEL = llm_model()
 
 # Customizable Parameters
 RATE_LIMIT = 10
@@ -64,12 +64,8 @@ rate_limiter = RateLimiting(RATE_LIMIT, RATE_INTERVAL)
 # --------------------------------------------------------------------------- #
 class OpenAIBackend:
     def __init__(self):
-        api_key = os.getenv("OPENAI_API_KEY")
-        if not api_key:
-            raise RuntimeError("Missing OPENAI_API_KEY environment variable.")
-        base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-        self.model = DEFAULT_MODEL  
-        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+        self.model = DEFAULT_MODEL
+        self.client = llm_client()
 
     @retry(
         stop=stop_after_attempt(3),
@@ -80,7 +76,7 @@ class OpenAIBackend:
     async def chat(
         self,
         messages: List[Dict[str, Any]],
-        max_tokens: int = 30000,
+        max_tokens: int = 4096,
         temperature: float = 0.2,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -101,7 +97,7 @@ async def _extract_for_query(
     md: str,
     query: str,
     *,
-    max_tokens: int = 30000,
+    max_tokens: int = 4096,
     temperature: float = 0.1,
 ) -> str:
     messages = [
@@ -124,7 +120,7 @@ async def _crawl_and_extract(
     url: str,
     query: str,
     *,
-    max_tokens: int = 30000,
+    max_tokens: int = 4096,
     temperature: float = 0.1,
 ) -> str:
     logger.info(f"Crawling: {url}")
@@ -149,7 +145,7 @@ async def crawl_extract(
     url: str,
     query: str,
     temperature: float = 0.1,
-    max_tokens: int = 30000,
+    max_tokens: int = 4096,
 ) -> str:
     """
     Crawl a URL to Markdown and extract only the content relevant to the query.
